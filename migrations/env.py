@@ -6,6 +6,7 @@ from sqlalchemy import engine_from_config, pool
 
 from database import Base, DATABASE_URL
 from agents import models
+from reports import models as report_models
 
 config = context.config
 

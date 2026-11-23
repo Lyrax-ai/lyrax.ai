@@ -183,3 +183,59 @@ def test_list_evaluations_for_unknown_agent(client):
     response = client.get("/evaluations/agent/9999")
 
     assert response.status_code == 404
+
+def test_evidence_integrity_detects_tampering(
+    client, db_session, registered_agent,
+    mock_protocol_checks, monkeypatch, tmp_path,
+):
+    from reports.models import VerificationEvidence
+
+    monkeypatch.setattr(evaluation, "REPORTS_DIR", tmp_path)
+
+    response = client.post(f"/evaluations/{registered_agent.id}")
+    assert response.status_code == 200
+    evaluation_id = response.json()["evaluation_id"]
+
+    integrity = client.get(f"/evaluations/integrity/{evaluation_id}")
+    assert integrity.status_code == 200
+    assert integrity.json()["valid"] is True
+
+    record = db_session.query(VerificationEvidence).filter_by(
+        evaluation_id=evaluation_id
+    ).one()
+
+    modified = dict(record.report)
+    modified["status"] = "TAMPERED"
+    record.report = modified
+    db_session.commit()
+
+    integrity = client.get(f"/evaluations/integrity/{evaluation_id}")
+    assert integrity.status_code == 200
+    assert integrity.json()["valid"] is False
+
+
+def test_evidence_survives_agent_deletion(
+    client, db_session, registered_agent,
+    mock_protocol_checks, monkeypatch, tmp_path,
+):
+    from reports.models import VerificationEvidence
+
+    monkeypatch.setattr(evaluation, "REPORTS_DIR", tmp_path)
+
+    response = client.post(f"/evaluations/{registered_agent.id}")
+    assert response.status_code == 200
+    evaluation_id = response.json()["evaluation_id"]
+
+    db_session.delete(registered_agent)
+    db_session.commit()
+
+    persisted = db_session.query(VerificationEvidence).filter_by(
+        evaluation_id=evaluation_id
+    ).one_or_none()
+
+    assert persisted is not None
+    assert persisted.agent_snapshot["name"] == "API Evaluation Agent"
+
+    report_response = client.get(f"/evaluations/{evaluation_id}")
+    assert report_response.status_code == 200
+    assert report_response.json()["evaluation_id"] == evaluation_id

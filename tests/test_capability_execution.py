@@ -56,6 +56,11 @@ async def test_a2a_polls_until_task_completes(monkeypatch):
     assert result["status"] == "PASS"
     assert result["passed"] == 1
     assert result["test_cases"][0]["accuracy"] == 100
+    assert result["test_cases"][0]["latency_ms"] >= 0
+    assert result["performance"]["successful_calls"] == 1
+    assert result["test_cases"][0]["latency_ms"] >= 0
+    assert result["performance"]["successful_calls"] == 1
+    assert result["performance"]["wrong_answer_rate"] == 0.0
 
 
 @pytest.mark.asyncio

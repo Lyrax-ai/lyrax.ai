@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
 from database import get_db
+from reports.models import VerificationEvidence
 import runners.evaluation as evaluation
 
 
@@ -44,28 +45,31 @@ def list_agent_evaluations(
     agent = db.query(Agent).filter(Agent.id == agent_id).first()
 
     if agent is None:
-        raise HTTPException(
-            status_code=404,
-            detail="Agent not found",
-        )
+        raise HTTPException(status_code=404, detail="Agent not found")
 
+    records = (
+        db.query(VerificationEvidence)
+        .filter(VerificationEvidence.agent_id == agent_id)
+        .order_by(VerificationEvidence.evaluated_at.desc())
+        .all()
+    )
+
+    if records:
+        return [record.report for record in records]
+
+    # Legacy fallback for reports created before database persistence.
     reports_dir = Path(evaluation.REPORTS_DIR)
-
     if not reports_dir.exists():
         return []
 
     reports = []
-
     for report_path in reports_dir.glob("*.json"):
         try:
             with report_path.open("r", encoding="utf-8") as file:
                 report = json.load(file)
 
-            report_agent = report.get("agent", {})
-
-            if int(report_agent.get("id", -1)) == agent_id:
+            if int(report.get("agent", {}).get("id", -1)) == agent_id:
                 reports.append(report)
-
         except (OSError, json.JSONDecodeError, TypeError, ValueError):
             continue
 
@@ -73,18 +77,64 @@ def list_agent_evaluations(
         key=lambda item: item.get("evaluated_at", ""),
         reverse=True,
     )
-
     return reports
 
 
+@router.get("/integrity/{evaluation_id}")
+def verify_evaluation_integrity(
+    evaluation_id: str,
+    db: Session = Depends(get_db),
+):
+    if not EVALUATION_ID_PATTERN.fullmatch(evaluation_id):
+        raise HTTPException(status_code=400, detail="Invalid evaluation ID")
+
+    record = (
+        db.query(VerificationEvidence)
+        .filter(VerificationEvidence.evaluation_id == evaluation_id)
+        .first()
+    )
+
+    if record is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Persisted evidence not found",
+        )
+
+    calculated_hash = evaluation.calculate_evidence_hash(record.report)
+    valid = (
+        evaluation.verify_evidence_hash(record.report)
+        and record.evidence_hash == calculated_hash
+    )
+
+    return {
+        "evaluation_id": evaluation_id,
+        "valid": valid,
+        "stored_hash": record.evidence_hash,
+        "calculated_hash": calculated_hash,
+    }
+
+
 @router.get("/{evaluation_id}")
-def get_evaluation_report(evaluation_id: str):
+def get_evaluation_report(
+    evaluation_id: str,
+    db: Session = Depends(get_db),
+):
     if not EVALUATION_ID_PATTERN.fullmatch(evaluation_id):
         raise HTTPException(
             status_code=400,
             detail="Invalid evaluation ID",
         )
 
+    record = (
+        db.query(VerificationEvidence)
+        .filter(VerificationEvidence.evaluation_id == evaluation_id)
+        .first()
+    )
+
+    if record is not None:
+        return record.report
+
+    # Legacy fallback for reports created before database persistence.
     report_path = Path(evaluation.REPORTS_DIR) / f"{evaluation_id}.json"
 
     if not report_path.is_file():

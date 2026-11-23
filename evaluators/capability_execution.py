@@ -1,6 +1,8 @@
 ﻿import asyncio
 import json
 import time
+
+from evaluators.performance import evaluate_performance
 from typing import Any
 
 from evaluators.a2a_client import send_message, get_task
@@ -297,21 +299,27 @@ async def execute_a2a_test_cases(client, endpoint, test_cases):
     results = []
 
     for test_case in test_cases:
+        started = time.perf_counter()
+
         try:
             result = await _execute_a2a_case(
                 client,
                 endpoint,
                 test_case,
             )
-            results.append(result)
-
         except Exception as error:
-            results.append(
-                _not_run(test_case, f"Execution error: {error}")
+            result = _not_run(
+                test_case,
+                f"Execution error: {error}",
             )
 
-    return _summarize(results)
+        result["latency_ms"] = round(
+            (time.perf_counter() - started) * 1000,
+            2,
+        )
+        results.append(result)
 
+    return _summarize(results)
 
 
 MAX_MCP_TASK_POLLS = 10
@@ -382,60 +390,86 @@ def _poll_mcp_task(client, task, tool_name):
     return None, f"MCP task timed out after {MAX_MCP_TASK_POLLS} polling attempts."
 
 
+def _execute_mcp_case(client, test_case, tool_definitions):
+    if not test_case.tool_name:
+        return _not_run(
+            test_case,
+            "MCP test case must declare tool_name.",
+        )
+
+    if not isinstance(test_case.input, dict):
+        return _not_run(
+            test_case,
+            "MCP tool arguments must be a JSON object.",
+        )
+
+    validation = client.call_tool(
+        test_case.tool_name,
+        arguments=test_case.input,
+        tool_definition=tool_definitions.get(test_case.tool_name),
+    )
+
+    if validation.get("status") != "PASS":
+        return _not_run(
+            test_case,
+            "MCP tool-call validation did not pass.",
+        )
+
+    evidence = validation.get("evidence") or {}
+    response = evidence.get("response")
+    rpc_result = (
+        response.get("result", {})
+        if isinstance(response, dict)
+        else {}
+    )
+
+    if (
+        isinstance(rpc_result, dict)
+        and rpc_result.get("resultType") == "task"
+    ):
+        task = (
+            evidence.get("task")
+            or rpc_result.get("task")
+            or rpc_result
+        )
+        actual, error = _poll_mcp_task(
+            client,
+            task,
+            test_case.tool_name,
+        )
+    else:
+        actual, error = extract_mcp_output(validation)
+
+    if error:
+        return _not_run(test_case, error)
+
+    return _score_case(test_case, actual)
+
+
 def execute_mcp_test_cases(client, test_cases, tool_definitions=None):
     results = []
     tool_definitions = tool_definitions or {}
 
     for test_case in test_cases:
-        if not test_case.tool_name:
-            results.append(
-                _not_run(test_case, "MCP test case must declare tool_name.")
-            )
-            continue
-
-        if not isinstance(test_case.input, dict):
-            results.append(
-                _not_run(test_case, "MCP tool arguments must be a JSON object.")
-            )
-            continue
+        started = time.perf_counter()
 
         try:
-            validation = client.call_tool(
-                test_case.tool_name,
-                arguments=test_case.input,
-                tool_definition=tool_definitions.get(test_case.tool_name),
+            result = _execute_mcp_case(
+                client,
+                test_case,
+                tool_definitions,
             )
-
-            if validation.get("status") != "PASS":
-                results.append(
-                    _not_run(test_case, "MCP tool-call validation did not pass.")
-                )
-                continue
-
-            evidence = validation.get("evidence") or {}
-            response = evidence.get("response")
-            rpc_result = response.get("result", {}) if isinstance(response, dict) else {}
-
-            if isinstance(rpc_result, dict) and rpc_result.get("resultType") == "task":
-                task = evidence.get("task") or rpc_result.get("task") or rpc_result
-                actual, error = _poll_mcp_task(
-                    client,
-                    task,
-                    test_case.tool_name,
-                )
-            else:
-                actual, error = extract_mcp_output(validation)
-
-            if error:
-                results.append(_not_run(test_case, error))
-                continue
-
-            results.append(_score_case(test_case, actual))
-
         except Exception as error:
-            results.append(
-                _not_run(test_case, f"Execution error: {error}")
+            result = _not_run(
+                test_case,
+                f"Execution error: {error}",
             )
+
+        result["latency_ms"] = round(
+            (time.perf_counter() - started) * 1000,
+            2,
+        )
+        results.append(result)
 
     return _summarize(results)
 
@@ -467,6 +501,26 @@ def _summarize(results):
     else:
         status = "NOT_RUN"
 
+    observations = []
+
+    for item in results:
+        successful = item.get("status") in {"PASS", "FAIL"}
+
+        if successful:
+            observations.append({
+                "success": True,
+                "latency_ms": item["latency_ms"],
+                "correct": item["status"] == "PASS",
+            })
+        else:
+            observations.append({"success": False})
+
+    performance = (
+        evaluate_performance(observations)
+        if observations
+        else None
+    )
+
     return {
         "status": status,
         "total": len(results),
@@ -477,5 +531,6 @@ def _summarize(results):
         "accuracy": round(
             passed / len(executed) * 100, 2
         ) if executed else None,
+        "performance": performance,
         "test_cases": results,
     }

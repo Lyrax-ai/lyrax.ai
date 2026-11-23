@@ -1,4 +1,5 @@
 ﻿import asyncio
+import hashlib
 import json
 from datetime import datetime, timezone
 from pathlib import Path
@@ -14,10 +15,37 @@ from evaluators.capability_execution import (
     execute_a2a_test_cases,
     execute_mcp_test_cases,
 )
+from reports.models import VerificationEvidence
 
 
 REPORTS_DIR = Path("reports")
 TEST_CASES_DIR = Path("test_cases")
+EVALUATOR_VERSION = "0.1.0"
+TEST_SUITE_VERSION = "1"
+
+def verify_evidence_hash(report):
+    stored_hash = report.get("evidence_hash")
+    if not isinstance(stored_hash, str):
+        return False
+
+    return stored_hash == calculate_evidence_hash(report)
+
+
+def calculate_evidence_hash(report):
+    payload = {
+        key: value
+        for key, value in report.items()
+        if key != "evidence_hash"
+    }
+    canonical = json.dumps(
+        payload,
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+        default=str,
+    )
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
 
 
 def determine_status(checks):
@@ -405,12 +433,20 @@ async def evaluate_agent(db, agent_id):
         f"{report['evaluation_id']}.json"
     )
 
+    markdown_path = report_path.with_suffix(".md")
+
+    report["report_files"] = {
+        "json": str(report_path),
+        "markdown": str(markdown_path),
+    }
+
+    evidence_hash = calculate_evidence_hash(report)
+    report["evidence_hash"] = evidence_hash
+
     report_path.write_text(
         json.dumps(report, indent=2, default=str),
         encoding="utf-8",
     )
-
-    markdown_path = report_path.with_suffix(".md")
 
     lines = [
         "# Lyrax Evaluation Report",
@@ -475,9 +511,26 @@ async def evaluate_agent(db, agent_id):
         encoding="utf-8",
     )
 
-    report["report_files"] = {
-        "json": str(report_path),
-        "markdown": str(markdown_path),
-    }
+    evidence = VerificationEvidence(
+        evaluation_id=report["evaluation_id"],
+        agent_id=agent.id,
+        evaluated_at=report["evaluated_at"],
+        status=report["status"],
+        agent_snapshot=report["agent"],
+        report=report,
+        evaluator_version=EVALUATOR_VERSION,
+        test_suite_version=TEST_SUITE_VERSION,
+        evidence_hash=evidence_hash,
+    )
+
+    db.add(evidence)
+
+    try:
+        db.commit()
+    except Exception:
+        db.rollback()
+        report_path.unlink(missing_ok=True)
+        markdown_path.unlink(missing_ok=True)
+        raise
 
     return report
