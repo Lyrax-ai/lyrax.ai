@@ -3,6 +3,7 @@ import json
 import time
 
 from evaluators.performance import evaluate_performance
+from evaluators.reliability import evaluate_reliability
 from typing import Any
 
 from evaluators.a2a_client import send_message, get_task
@@ -281,9 +282,9 @@ def _score_case(test_case, actual_output):
         "name": test_case.name,
         "capability": test_case.capability,
         "status": "PASS" if result.get("accuracy", 0) == 100 else "FAIL",
+        "actual_output": actual_output,
         **result,
     }
-
 
 def _not_run(test_case, reason):
     return {
@@ -295,12 +296,46 @@ def _not_run(test_case, reason):
     }
 
 
-async def execute_a2a_test_cases(client, endpoint, test_cases):
+def _attach_reliability(test_case, results):
+    outputs = [
+        result["actual_output"]
+        for result in results
+        if result.get("status") in {"PASS", "FAIL"}
+        and "actual_output" in result
+    ]
+
+    if len(outputs) < 2:
+        return results[-1]
+
+    def comparator(expected, actual):
+        comparison = evaluate_capability(
+            expected_output=expected,
+            actual_output=actual,
+            tolerance=test_case.tolerance,
+        )
+        return comparison["accuracy"] == 100
+
+    reliability = evaluate_reliability(
+        [{
+            "input_id": test_case.id,
+            "expected_output": test_case.expected_output,
+            "outputs": outputs,
+        }],
+        comparator=comparator,
+    )
+
+    final_result = dict(results[-1])
+    final_result["reliability"] = reliability
+    final_result["repeat_runs"] = results
+
+    return final_result
+
+
+async def _execute_repeated_a2a_case(client, endpoint, test_case):
+    count = test_case.repeat_count if test_case.repeatable else 1
     results = []
 
-    for test_case in test_cases:
-        started = time.perf_counter()
-
+    for _ in range(count):
         try:
             result = await _execute_a2a_case(
                 client,
@@ -308,10 +343,27 @@ async def execute_a2a_test_cases(client, endpoint, test_cases):
                 test_case,
             )
         except Exception as error:
-            result = _not_run(
-                test_case,
-                f"Execution error: {error}",
-            )
+            result = _not_run(test_case, f"Execution error: {error}")
+
+        results.append(result)
+
+        if result["status"] == "NOT_RUN":
+            break
+
+    return _attach_reliability(test_case, results)
+
+
+async def execute_a2a_test_cases(client, endpoint, test_cases):
+    results = []
+
+    for test_case in test_cases:
+        started = time.perf_counter()
+
+        result = await _execute_repeated_a2a_case(
+            client,
+            endpoint,
+            test_case,
+        )
 
         result["latency_ms"] = round(
             (time.perf_counter() - started) * 1000,
@@ -320,7 +372,6 @@ async def execute_a2a_test_cases(client, endpoint, test_cases):
         results.append(result)
 
     return _summarize(results)
-
 
 MAX_MCP_TASK_POLLS = 10
 DEFAULT_MCP_TASK_POLL_INTERVAL = 1.0
@@ -446,13 +497,11 @@ def _execute_mcp_case(client, test_case, tool_definitions):
     return _score_case(test_case, actual)
 
 
-def execute_mcp_test_cases(client, test_cases, tool_definitions=None):
+def _execute_repeated_mcp_case(client, test_case, tool_definitions):
+    count = test_case.repeat_count if test_case.repeatable else 1
     results = []
-    tool_definitions = tool_definitions or {}
 
-    for test_case in test_cases:
-        started = time.perf_counter()
-
+    for _ in range(count):
         try:
             result = _execute_mcp_case(
                 client,
@@ -460,10 +509,28 @@ def execute_mcp_test_cases(client, test_cases, tool_definitions=None):
                 tool_definitions,
             )
         except Exception as error:
-            result = _not_run(
-                test_case,
-                f"Execution error: {error}",
-            )
+            result = _not_run(test_case, f"Execution error: {error}")
+
+        results.append(result)
+
+        if result["status"] == "NOT_RUN":
+            break
+
+    return _attach_reliability(test_case, results)
+
+
+def execute_mcp_test_cases(client, test_cases, tool_definitions=None):
+    results = []
+    tool_definitions = tool_definitions or {}
+
+    for test_case in test_cases:
+        started = time.perf_counter()
+
+        result = _execute_repeated_mcp_case(
+            client,
+            test_case,
+            tool_definitions,
+        )
 
         result["latency_ms"] = round(
             (time.perf_counter() - started) * 1000,
@@ -472,6 +539,8 @@ def execute_mcp_test_cases(client, test_cases, tool_definitions=None):
         results.append(result)
 
     return _summarize(results)
+
+
 
 
 def _summarize(results):
@@ -521,6 +590,41 @@ def _summarize(results):
         else None
     )
 
+    reliability_results = [
+        item["reliability"]
+        for item in results
+        if isinstance(item.get("reliability"), dict)
+    ]
+
+    reliability = None
+
+    if reliability_results:
+        reliability = {
+            "inputs_evaluated": len(reliability_results),
+            "consistency": round(
+                sum(
+                    item["consistency"]
+                    for item in reliability_results
+                ) / len(reliability_results),
+                2,
+            ),
+            "random_failures": [
+                failure
+                for item in reliability_results
+                for failure in item["random_failures"]
+            ],
+            "input_specific_failures": [
+                failure
+                for item in reliability_results
+                for failure in item["input_specific_failures"]
+            ],
+            "evidence": [
+                evidence
+                for item in reliability_results
+                for evidence in item["evidence"]
+            ],
+        }
+
     return {
         "status": status,
         "total": len(results),
@@ -532,5 +636,6 @@ def _summarize(results):
             passed / len(executed) * 100, 2
         ) if executed else None,
         "performance": performance,
+        "reliability": reliability,
         "test_cases": results,
     }
