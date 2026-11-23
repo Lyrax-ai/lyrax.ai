@@ -305,6 +305,112 @@ def evaluate_mcp(endpoint, test_cases=None):
     return evidence
 
 
+def _append_capability_markdown(lines, capability, result):
+    lines.extend([
+        f"### {capability}",
+        "",
+        f"Status: {result.get('status', 'NOT_RUN')}",
+        "",
+    ])
+
+    if "accuracy" in result:
+        lines.extend([
+            f"Accuracy: {result['accuracy']}%",
+            "",
+        ])
+
+    performance = result.get("performance")
+
+    if isinstance(performance, dict):
+        lines.extend([
+            "#### Performance",
+            "",
+            f"- Total executed calls: {performance.get('total_calls')}",
+            f"- Successful calls: {performance.get('successful_calls')}",
+            f"- Failed calls: {performance.get('failed_calls')}",
+            f"- Call failure rate: {performance.get('call_failure_rate')}%",
+            f"- Wrong-answer rate: {performance.get('wrong_answer_rate')}%",
+            f"- Median latency: {performance.get('median_latency_ms')} ms",
+            f"- P95 latency: {performance.get('p95_latency_ms')} ms",
+            "",
+        ])
+
+    reliability = result.get("reliability")
+
+    if isinstance(reliability, dict):
+        lines.extend([
+            "#### Reliability",
+            "",
+            f"- Inputs evaluated: {reliability.get('inputs_evaluated')}",
+            f"- Output consistency: {reliability.get('consistency')}%",
+            "",
+            "Random failures:",
+            "",
+        ])
+
+        random_failures = reliability.get("random_failures", [])
+
+        if random_failures:
+            lines.extend([f"- {item}" for item in random_failures])
+        else:
+            lines.append("- None detected.")
+
+        lines.extend(["", "Input-specific failures:", ""])
+
+        input_failures = reliability.get("input_specific_failures", [])
+
+        if input_failures:
+            lines.extend([f"- {item}" for item in input_failures])
+        else:
+            lines.append("- None detected.")
+
+        lines.extend([
+            "",
+            "#### Reliability Evidence",
+            "",
+            "| Input | Consistent | Matches expected | Observed outputs |",
+            "|---|---|---|---|",
+        ])
+
+        for evidence in reliability.get("evidence", []):
+            outputs = json.dumps(
+                evidence.get("outputs", []),
+                ensure_ascii=False,
+                default=str,
+            )
+            outputs = outputs.replace("|", "\\|").replace("\\n", " ")
+
+            lines.append(
+                f"| {evidence.get('input_id')} "
+                f"| {evidence.get('consistent')} "
+                f"| {evidence.get('matches_expected')} "
+                f"| {outputs} |"
+            )
+
+        lines.append("")
+
+    if "test_cases" in result:
+        lines.extend([
+            "#### Test Cases",
+            "",
+            "| Test case | Capability | Status | Repeat runs |",
+            "|---|---|---|---:|",
+        ])
+
+        for case in result["test_cases"]:
+            repeat_runs = case.get("repeat_runs", [])
+            run_count = len(repeat_runs) if repeat_runs else 1
+
+            lines.append(
+                f"| {case.get('test_case_id')} "
+                f"| {case.get('capability')} "
+                f"| {case.get('status')} "
+                f"| {run_count} |"
+            )
+
+        lines.append("")
+
+
 async def evaluate_agent(db, agent_id):
     from agents.models import Agent
 
@@ -474,31 +580,11 @@ async def evaluate_agent(db, agent_id):
     ])
 
     for capability, result in capability_results.items():
-        lines.extend([
-            f"### {capability}",
-            "",
-            f"Status: {result.get('status', 'NOT_RUN')}",
-            "",
-        ])
-
-        if "accuracy" in result:
-            lines.append(f"Accuracy: {result['accuracy']}%")
-            lines.append("")
-
-        if "test_cases" in result:
-            lines.extend([
-                "| Test case | Capability | Status |",
-                "|---|---|---|",
-            ])
-
-            for case in result["test_cases"]:
-                lines.append(
-                    f"| {case.get('test_case_id')} "
-                    f"| {case.get('capability')} "
-                    f"| {case.get('status')} |"
-                )
-
-            lines.append("")
+        _append_capability_markdown(
+            lines,
+            capability,
+            result,
+        )
 
     lines.extend([
         "## Limitations",

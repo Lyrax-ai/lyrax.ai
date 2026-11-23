@@ -461,3 +461,19 @@ def test_repeatability_schema_rejects_invalid_combinations():
             repeatable=False,
             repeat_count=3,
         )
+
+
+def test_not_run_cases_are_excluded_from_performance_metrics():
+    from evaluators.capability_execution import _summarize
+
+    result = _summarize([
+        {"status": "PASS", "latency_ms": 100},
+        {"status": "NOT_RUN", "reason": "Agent did not complete the task."},
+    ])
+
+    assert result["total"] == 2
+    assert result["executed"] == 1
+    assert result["not_run"] == 1
+    assert result["performance"]["total_calls"] == 1
+    assert result["performance"]["failed_calls"] == 0
+    assert result["performance"]["call_failure_rate"] == 0.0

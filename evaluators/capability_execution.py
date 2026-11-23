@@ -575,14 +575,16 @@ def _summarize(results):
     for item in results:
         successful = item.get("status") in {"PASS", "FAIL"}
 
-        if successful:
-            observations.append({
-                "success": True,
-                "latency_ms": item["latency_ms"],
-                "correct": item["status"] == "PASS",
-            })
-        else:
-            observations.append({"success": False})
+        # NOT_RUN means no usable execution result was produced.
+        # Do not count it as a failed call or include it in latency metrics.
+        if not successful:
+            continue
+
+        observations.append({
+            "success": True,
+            "latency_ms": item["latency_ms"],
+            "correct": item["status"] == "PASS",
+        })
 
     performance = (
         evaluate_performance(observations)
