@@ -58,7 +58,7 @@ def registered_agent(db_session):
         version="1.0",
         auth_type="none",
         profile=AgentProfile(
-            claimed_capabilities=["research"],
+            claimed_capabilities=["echo"],
             protocols=["A2A", "MCP"],
             input_types=["text"],
             output_types=["text"],
@@ -74,16 +74,37 @@ def registered_agent(db_session):
 
 @pytest.fixture
 def mock_protocol_checks(monkeypatch):
+    def _capability_execution(protocol):
+        return {
+            "status": "PASS",
+            "total": 1,
+            "executed": 1,
+            "passed": 1,
+            "failed": 0,
+            "not_run": 0,
+            "accuracy": 100.0,
+            "test_cases": [
+                {
+                    "test_case_id": f"{protocol.lower()}-echo-001",
+                    "name": "Echo verification",
+                    "capability": "echo",
+                    "status": "PASS",
+                },
+            ],
+        }
+
     async def mock_a2a(endpoint):
         return {
             "protocol": "A2A",
             "status": "PASS",
+            "capability_execution": _capability_execution("A2A"),
         }
 
     def mock_mcp(endpoint):
         return {
             "protocol": "MCP",
             "status": "PASS",
+            "capability_execution": _capability_execution("MCP"),
         }
 
     monkeypatch.setattr(evaluation, "evaluate_a2a", mock_a2a)
@@ -111,6 +132,11 @@ def test_run_agent_evaluation(
     assert report["agent"]["name"] == "API Evaluation Agent"
     assert report["protocols"]["A2A"]["status"] == "PASS"
     assert report["protocols"]["MCP"]["status"] == "PASS"
+    assert report["status_breakdown"]["protocol_compliance"] == "PASS"
+    assert report["status_breakdown"]["capability_execution"] == "PASS"
+    assert report["protocols"]["A2A"]["qualification"]["status"] == "PASS"
+    assert report["protocols"]["A2A"]["qualification"]["test_cases"][0]["capability"] == "echo"
+    assert report["protocols"]["MCP"]["qualification"]["status"] == "PASS"
     assert report["evaluation_id"]
 
 

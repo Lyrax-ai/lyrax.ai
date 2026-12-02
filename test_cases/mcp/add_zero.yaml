@@ -1,0 +1,14 @@
+id: mcp-add-zero-001
+name: MCP Add zero-value test
+capability: add
+tool_name: add
+
+input:
+  a: 0
+  b: 0
+
+expected_output:
+  result: 0
+
+repeatable: false
+repeat_count: 1

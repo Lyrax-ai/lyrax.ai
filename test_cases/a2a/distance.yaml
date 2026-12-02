@@ -1,0 +1,7 @@
+id: a2a-distance-001
+name: A2A Distance Conversion
+capability: distance
+input: "Convert 5 miles to kilometers"
+expected_output: "5.0 miles = 8.047 kilometers"
+repeatable: false
+repeat_count: 1

@@ -79,9 +79,40 @@ def test_numeric_tolerance():
     assert result["accuracy"] == 100.0
 
 
-def test_reject_non_dictionary_outputs():
-    with pytest.raises(TypeError):
-        evaluate_capability(
-            {"total": 250},
-            "not a dictionary",
-        )
+def test_plain_text_output_matches():
+    result = evaluate_capability(
+        "Hello, World!",
+        "Hello, World!",
+    )
+
+    assert result["accuracy"] == 100.0
+    assert result["correct_count"] == 1
+
+
+def test_plain_text_output_mismatch():
+    result = evaluate_capability(
+        "Hello, World!",
+        "Hello there!",
+    )
+
+    assert result["accuracy"] == 0.0
+    assert result["incorrect_count"] == 1
+
+
+def test_list_output_matches():
+    result = evaluate_capability(
+        ["one", "two"],
+        ["one", "two"],
+    )
+
+    assert result["accuracy"] == 100.0
+
+
+def test_mixed_output_types_do_not_raise():
+    result = evaluate_capability(
+        {"answer": "hello"},
+        "hello",
+    )
+
+    assert result["accuracy"] == 0.0
+    assert result["incorrect_count"] == 1

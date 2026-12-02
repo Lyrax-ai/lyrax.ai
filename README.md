@@ -57,3 +57,11 @@ lyrax/
 ├── docker-compose.yml
 └── README.md
 ```
+
+<!-- LY RAX MILESTONES START -->
+## Latest Verified Milestone
+
+**2026-11-23** ? Successfully evaluated an external AI agent through Lyrax's verification pipeline.
+
+[Read the engineering milestone](docs/milestones/2026-11-23-agent-2-20261123T163132842001Z.md).
+<!-- LY RAX MILESTONES END -->

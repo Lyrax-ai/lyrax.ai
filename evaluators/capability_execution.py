@@ -42,6 +42,8 @@ def _extract_parts(parts):
     if not isinstance(parts, list):
         return None
 
+    plain_text = None
+
     for part in parts:
         if not isinstance(part, dict):
             continue
@@ -49,11 +51,16 @@ def _extract_parts(parts):
         if isinstance(part.get("data"), (dict, list)):
             return part["data"]
 
-        parsed = _parse_structured_output(part.get("text"))
+        text = part.get("text")
+        parsed = _parse_structured_output(text)
+
         if parsed is not None:
             return parsed
 
-    return None
+        if isinstance(text, str) and text.strip():
+            plain_text = text
+
+    return plain_text
 
 
 def _extract_completed_task(task):
@@ -82,7 +89,7 @@ def _extract_completed_task(task):
         if output is not None:
             return output, None
 
-    return None, "Completed A2A task contained no structured output."
+    return None, "Completed A2A task contained no usable output."
 
 
 def extract_a2a_output(validation):
@@ -117,24 +124,35 @@ def extract_a2a_output(validation):
     return None, "A2A response contained neither a message nor a task."
 
 
+def _serialize_message_input(value):
+    if isinstance(value, str):
+        return value
+
+    return json.dumps(
+        value,
+        ensure_ascii=False,
+        separators=(",", ":"),
+        default=str,
+    )
+
+
 async def _execute_a2a_case(
     client,
     endpoint,
     test_case,
     max_polls=MAX_TASK_POLLS,
     poll_interval=TASK_POLL_INTERVAL,
+    allow_private_network=False,
+    allow_loopback_override=False,
 ):
-    message_text = json.dumps(
-        test_case.input,
-        ensure_ascii=False,
-        default=str,
-    )
+    message_text = _serialize_message_input(test_case.input)
 
     validation = await send_message(
         client,
         endpoint,
         message_text,
-        allow_private_network=False,
+        allow_private_network=allow_private_network,
+        allow_loopback_override=allow_loopback_override,
     )
 
     if validation.get("status") != "PASS":
@@ -190,7 +208,8 @@ async def _execute_a2a_case(
             client,
             endpoint,
             task_id,
-            allow_private_network=False,
+            allow_private_network=allow_private_network,
+            allow_loopback_override=allow_loopback_override,
         )
 
         if task_validation.get("status") != "PASS":
@@ -331,38 +350,72 @@ def _attach_reliability(test_case, results):
     return final_result
 
 
-async def _execute_repeated_a2a_case(client, endpoint, test_case):
+def _record_observation(observations, result, latency_ms):
+    if result["status"] not in {"PASS", "FAIL"}:
+        return
+
+    observations.append({
+        "success": True,
+        "latency_ms": round(latency_ms, 2),
+        "correct": result["status"] == "PASS",
+    })
+
+
+async def _execute_repeated_a2a_case(
+    client,
+    endpoint,
+    test_case,
+    allow_private_network=False,
+    allow_loopback_override=False,
+):
     count = test_case.repeat_count if test_case.repeatable else 1
     results = []
+    observations = []
 
     for _ in range(count):
+        start = time.perf_counter()
+
         try:
             result = await _execute_a2a_case(
                 client,
                 endpoint,
                 test_case,
+                allow_private_network=allow_private_network,
+                allow_loopback_override=allow_loopback_override,
             )
         except Exception as error:
             result = _not_run(test_case, f"Execution error: {error}")
+
+        latency = (time.perf_counter() - start) * 1000
+        _record_observation(observations, result, latency)
 
         results.append(result)
 
         if result["status"] == "NOT_RUN":
             break
 
-    return _attach_reliability(test_case, results)
+    return _attach_reliability(test_case, results), observations
 
 
-async def execute_a2a_test_cases(client, endpoint, test_cases):
+async def execute_a2a_test_cases(
+    client,
+    endpoint,
+    test_cases,
+    allow_private_network=False,
+    allow_loopback_override=False,
+):
     results = []
+    observations = []
 
     for test_case in test_cases:
         started = time.perf_counter()
 
-        result = await _execute_repeated_a2a_case(
+        result, case_observations = await _execute_repeated_a2a_case(
             client,
             endpoint,
             test_case,
+            allow_private_network=allow_private_network,
+            allow_loopback_override=allow_loopback_override,
         )
 
         result["latency_ms"] = round(
@@ -370,8 +423,9 @@ async def execute_a2a_test_cases(client, endpoint, test_cases):
             2,
         )
         results.append(result)
+        observations.extend(case_observations)
 
-    return _summarize(results)
+    return _summarize(results, observations)
 
 MAX_MCP_TASK_POLLS = 10
 DEFAULT_MCP_TASK_POLL_INTERVAL = 1.0
@@ -500,8 +554,11 @@ def _execute_mcp_case(client, test_case, tool_definitions):
 def _execute_repeated_mcp_case(client, test_case, tool_definitions):
     count = test_case.repeat_count if test_case.repeatable else 1
     results = []
+    observations = []
 
     for _ in range(count):
+        start = time.perf_counter()
+
         try:
             result = _execute_mcp_case(
                 client,
@@ -511,22 +568,26 @@ def _execute_repeated_mcp_case(client, test_case, tool_definitions):
         except Exception as error:
             result = _not_run(test_case, f"Execution error: {error}")
 
+        latency = (time.perf_counter() - start) * 1000
+        _record_observation(observations, result, latency)
+
         results.append(result)
 
         if result["status"] == "NOT_RUN":
             break
 
-    return _attach_reliability(test_case, results)
+    return _attach_reliability(test_case, results), observations
 
 
 def execute_mcp_test_cases(client, test_cases, tool_definitions=None):
     results = []
     tool_definitions = tool_definitions or {}
+    observations = []
 
     for test_case in test_cases:
         started = time.perf_counter()
 
-        result = _execute_repeated_mcp_case(
+        result, case_observations = _execute_repeated_mcp_case(
             client,
             test_case,
             tool_definitions,
@@ -537,13 +598,14 @@ def execute_mcp_test_cases(client, test_cases, tool_definitions=None):
             2,
         )
         results.append(result)
+        observations.extend(case_observations)
 
-    return _summarize(results)
+    return _summarize(results, observations)
 
 
 
 
-def _summarize(results):
+def _summarize(results, observations=None):
     executed = [
         item for item in results
         if item.get("status") in {"PASS", "FAIL"}
@@ -570,25 +632,27 @@ def _summarize(results):
     else:
         status = "NOT_RUN"
 
-    observations = []
+    if observations is None:
+        effective_observations = []
+        for item in results:
+            successful = item.get("status") in {"PASS", "FAIL"}
 
-    for item in results:
-        successful = item.get("status") in {"PASS", "FAIL"}
+            # NOT_RUN means no usable execution result was produced.
+            # Do not count it as a failed call or include it in latency metrics.
+            if not successful:
+                continue
 
-        # NOT_RUN means no usable execution result was produced.
-        # Do not count it as a failed call or include it in latency metrics.
-        if not successful:
-            continue
-
-        observations.append({
-            "success": True,
-            "latency_ms": item["latency_ms"],
-            "correct": item["status"] == "PASS",
-        })
+            effective_observations.append({
+                "success": True,
+                "latency_ms": item.get("latency_ms", 0),
+                "correct": item["status"] == "PASS",
+            })
+    else:
+        effective_observations = list(observations)
 
     performance = (
-        evaluate_performance(observations)
-        if observations
+        evaluate_performance(effective_observations)
+        if effective_observations
         else None
     )
 

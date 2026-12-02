@@ -1,0 +1,7 @@
+id: a2a-temperature-001
+name: A2A Temperature Conversion
+capability: temperature
+input: "Convert 100 Fahrenheit to Celsius"
+expected_output: "100.0 fahrenheit = 37.78 celsius"
+repeatable: false
+repeat_count: 1

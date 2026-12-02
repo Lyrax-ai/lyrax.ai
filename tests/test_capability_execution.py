@@ -1,4 +1,5 @@
-﻿import pytest
+﻿import json
+import pytest
 
 from schemas.test_case import TestCase as EvaluationTestCase
 from evaluators import capability_execution as execution
@@ -12,6 +13,21 @@ def make_case():
         input={"question": "What is the answer?"},
         expected_output={"answer": 42},
     )
+
+
+def test_serialize_message_input_plain_string():
+    assert execution._serialize_message_input("racecar") == "racecar"
+
+
+def test_serialize_message_input_structured():
+    payload = {"question": "What is the result?"}
+    expected = json.dumps(
+        payload,
+        ensure_ascii=False,
+        separators=(",", ":"),
+        default=str,
+    )
+    assert execution._serialize_message_input(payload) == expected
 
 
 @pytest.mark.asyncio
@@ -294,7 +310,7 @@ async def test_a2a_repeatable_case_runs_requested_number_of_times(monkeypatch):
     ])
     calls = []
 
-    async def fake_execute(*args):
+    async def fake_execute(*args, **kwargs):
         calls.append(1)
         actual = next(outputs)
         return {
@@ -306,7 +322,7 @@ async def test_a2a_repeatable_case_runs_requested_number_of_times(monkeypatch):
     monkeypatch.setattr(execution, "_execute_a2a_case", fake_execute)
 
     case = make_repeatable_case(make_case(), 3)
-    result = await execution._execute_repeated_a2a_case(
+    result, _ = await execution._execute_repeated_a2a_case(
         None, "https://example.com", case
     )
 
@@ -325,7 +341,7 @@ async def test_a2a_repeatable_case_detects_inconsistent_outputs(monkeypatch):
         {"answer": 42},
     ])
 
-    async def fake_execute(*args):
+    async def fake_execute(*args, **kwargs):
         return {
             "status": "PASS",
             "actual_output": next(outputs),
@@ -335,7 +351,7 @@ async def test_a2a_repeatable_case_detects_inconsistent_outputs(monkeypatch):
     monkeypatch.setattr(execution, "_execute_a2a_case", fake_execute)
 
     case = make_repeatable_case(make_case(), 3)
-    result = await execution._execute_repeated_a2a_case(
+    result, _ = await execution._execute_repeated_a2a_case(
         None, "https://example.com", case
     )
 
@@ -344,10 +360,60 @@ async def test_a2a_repeatable_case_detects_inconsistent_outputs(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_a2a_repeatable_performance_balances_all_executions(monkeypatch):
+    executions = iter([
+        {"status": "PASS", "actual_output": {"answer": 42}, "accuracy": 100},
+        {"status": "PASS", "actual_output": {"answer": 42}, "accuracy": 100},
+        {"status": "PASS", "actual_output": {"answer": 42}, "accuracy": 100},
+    ])
+
+    async def fake_execute(*args, **kwargs):
+        return next(executions)
+
+    monkeypatch.setattr(execution, "_execute_a2a_case", fake_execute)
+
+    case = make_repeatable_case(make_case(), 3)
+    result = await execution.execute_a2a_test_cases(
+        None,
+        "https://example.com",
+        [case],
+    )
+
+    assert result["performance"]["total_calls"] == 3
+    assert result["performance"]["successful_calls"] == 3
+    assert result["performance"]["wrong_answer_rate"] == 0.0
+
+
+@pytest.mark.asyncio
+async def test_a2a_repeatable_performance_handles_intermediate_failure(monkeypatch):
+    executions = iter([
+        {"status": "PASS", "actual_output": {"answer": 42}, "accuracy": 100},
+        {"status": "FAIL", "actual_output": {"answer": 40}, "accuracy": 0},
+        {"status": "PASS", "actual_output": {"answer": 42}, "accuracy": 100},
+    ])
+
+    async def fake_execute(*args, **kwargs):
+        return next(executions)
+
+    monkeypatch.setattr(execution, "_execute_a2a_case", fake_execute)
+
+    case = make_repeatable_case(make_case(), 3)
+    result = await execution.execute_a2a_test_cases(
+        None,
+        "https://example.com",
+        [case],
+    )
+
+    assert result["performance"]["total_calls"] == 3
+    assert result["performance"]["successful_calls"] == 3
+    assert result["performance"]["wrong_answer_rate"] == round(1 / 3 * 100, 2)
+
+
+@pytest.mark.asyncio
 async def test_a2a_non_repeatable_case_executes_once(monkeypatch):
     calls = []
 
-    async def fake_execute(*args):
+    async def fake_execute(*args, **kwargs):
         calls.append(1)
         return {
             "status": "PASS",
@@ -357,7 +423,7 @@ async def test_a2a_non_repeatable_case_executes_once(monkeypatch):
 
     monkeypatch.setattr(execution, "_execute_a2a_case", fake_execute)
 
-    result = await execution._execute_repeated_a2a_case(
+    result, _ = await execution._execute_repeated_a2a_case(
         None, "https://example.com", make_case()
     )
 
@@ -385,7 +451,7 @@ def test_mcp_repeatable_case_runs_requested_number_of_times(monkeypatch):
     monkeypatch.setattr(execution, "_execute_mcp_case", fake_execute)
 
     case = make_repeatable_case(make_mcp_case(), 3)
-    result = execution._execute_repeated_mcp_case(None, case, {})
+    result, _ = execution._execute_repeated_mcp_case(None, case, {})
 
     assert len(calls) == 3
     assert result["status"] == "PASS"
@@ -411,10 +477,50 @@ def test_mcp_repeatable_case_detects_inconsistent_outputs(monkeypatch):
     monkeypatch.setattr(execution, "_execute_mcp_case", fake_execute)
 
     case = make_repeatable_case(make_mcp_case(), 3)
-    result = execution._execute_repeated_mcp_case(None, case, {})
+    result, _ = execution._execute_repeated_mcp_case(None, case, {})
 
     assert result["reliability"]["evidence"][0]["consistent"] is False
     assert result["reliability"]["random_failures"] == ["mcp-001"]
+
+
+def test_mcp_repeatable_performance_counts_each_execution(monkeypatch):
+    executions = iter([
+        {"status": "PASS", "actual_output": {"answer": 42}, "accuracy": 100},
+        {"status": "PASS", "actual_output": {"answer": 42}, "accuracy": 100},
+        {"status": "PASS", "actual_output": {"answer": 42}, "accuracy": 100},
+    ])
+
+    def fake_execute(*args):
+        return next(executions)
+
+    monkeypatch.setattr(execution, "_execute_mcp_case", fake_execute)
+
+    case = make_repeatable_case(make_mcp_case(), 3)
+    result = execution.execute_mcp_test_cases(None, [case])
+
+    assert result["performance"]["total_calls"] == 3
+    assert result["performance"]["successful_calls"] == 3
+    assert result["performance"]["wrong_answer_rate"] == 0.0
+
+
+def test_mcp_repeatable_performance_handles_intermediate_failure(monkeypatch):
+    executions = iter([
+        {"status": "PASS", "actual_output": {"answer": 42}, "accuracy": 100},
+        {"status": "FAIL", "actual_output": {"answer": 40}, "accuracy": 0},
+        {"status": "PASS", "actual_output": {"answer": 42}, "accuracy": 100},
+    ])
+
+    def fake_execute(*args):
+        return next(executions)
+
+    monkeypatch.setattr(execution, "_execute_mcp_case", fake_execute)
+
+    case = make_repeatable_case(make_mcp_case(), 3)
+    result = execution.execute_mcp_test_cases(None, [case])
+
+    assert result["performance"]["total_calls"] == 3
+    assert result["performance"]["successful_calls"] == 3
+    assert result["performance"]["wrong_answer_rate"] == round(1 / 3 * 100, 2)
 
 
 def test_mcp_non_repeatable_case_executes_once(monkeypatch):
@@ -430,7 +536,7 @@ def test_mcp_non_repeatable_case_executes_once(monkeypatch):
 
     monkeypatch.setattr(execution, "_execute_mcp_case", fake_execute)
 
-    result = execution._execute_repeated_mcp_case(
+    result, _ = execution._execute_repeated_mcp_case(
         None, make_mcp_case(), {}
     )
 

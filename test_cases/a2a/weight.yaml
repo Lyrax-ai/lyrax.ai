@@ -1,0 +1,7 @@
+id: a2a-weight-001
+name: A2A Weight Conversion
+capability: weight
+input: "Convert 150 pounds to kilograms"
+expected_output: "150.0 pounds = 68.04 kilograms"
+repeatable: false
+repeat_count: 1

@@ -1,0 +1,14 @@
+id: mcp-add-negative-001
+name: MCP Add negative-number test
+capability: add
+tool_name: add
+
+input:
+  a: -7
+  b: 5
+
+expected_output:
+  result: -2
+
+repeatable: false
+repeat_count: 1

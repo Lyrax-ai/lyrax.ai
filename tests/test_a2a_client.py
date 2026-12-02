@@ -322,7 +322,8 @@ async def test_fetch_agent_card_rejects_unpinned_client():
         )
 
     assert result["status"] == "FAIL"
-    assert "DNS-pinned" in result["error"]
+    error_text = result["error"].lower()
+    assert "custom transport" in error_text or "dns-pinned" in error_text
 
 
 @pytest.mark.asyncio
@@ -336,7 +337,8 @@ async def test_send_message_rejects_unpinned_client():
 
     assert result["status"] == "FAIL"
     assert any(
-        "DNS-pinned" in error
+        "custom transport" in error.lower()
+        or "dns-pinned" in error.lower()
         for error in result["errors"]
     )
 
@@ -352,6 +354,7 @@ async def test_get_task_rejects_unpinned_client():
 
     assert result["status"] == "FAIL"
     assert any(
-        "DNS-pinned" in error
+        "custom transport" in error.lower()
+        or "dns-pinned" in error.lower()
         for error in result["errors"]
     )

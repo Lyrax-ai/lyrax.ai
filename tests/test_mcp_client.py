@@ -1,6 +1,8 @@
 ﻿import httpx
 import pytest
+from types import SimpleNamespace
 
+from evaluators.endpoint_security import EndpointSecurityError
 from evaluators.mcp import MCP_SPEC_VERSION
 from evaluators.mcp_client import MCPClient, MCPClientError
 
@@ -240,3 +242,60 @@ def test_client_uses_sequential_request_ids():
     second_id, _ = client._request("server/discover")
 
     assert second_id == first_id + 1
+
+
+def test_mcp_client_loopback_override_rejected_by_default(monkeypatch):
+    def fake_validate(
+        endpoint,
+        allow_private_network=False,
+        allow_loopback_override=False,
+        **kwargs,
+    ):
+        assert not allow_loopback_override
+        raise EndpointSecurityError("loopback rejected")
+
+    monkeypatch.setattr(
+        "evaluators.mcp_client.validate_endpoint",
+        fake_validate,
+    )
+
+    with pytest.raises(MCPClientError):
+        MCPClient("http://127.0.0.1:8000")
+
+
+def test_mcp_client_loopback_override_allows_override(monkeypatch):
+    captured = {}
+
+    def fake_validate(
+        endpoint,
+        allow_private_network=False,
+        allow_loopback_override=False,
+        **kwargs,
+    ):
+        captured["allow_loopback_override"] = allow_loopback_override
+        return SimpleNamespace(
+            hostname="127.0.0.1",
+            url=endpoint,
+            port=8000,
+            resolved_addresses=("127.0.0.1",),
+        )
+
+    monkeypatch.setattr(
+        "evaluators.mcp_client.validate_endpoint",
+        fake_validate,
+    )
+
+    client = MCPClient(
+        "http://127.0.0.1:8000",
+        allow_loopback_override=True,
+    )
+
+    assert captured["allow_loopback_override"] is True
+
+
+def test_mcp_client_loopback_override_does_not_allow_other_private_ips():
+    with pytest.raises(MCPClientError):
+        MCPClient(
+            "http://192.168.1.10:8000",
+            allow_loopback_override=True,
+        )

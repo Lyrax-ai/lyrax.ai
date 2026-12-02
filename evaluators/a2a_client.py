@@ -54,6 +54,7 @@ async def fetch_agent_card(
     client: httpx.AsyncClient,
     card_url: str,
     allow_private_network: bool = False,
+    allow_loopback_override: bool = False,
 ) -> dict:
     evidence = {
         "operation": "fetch_agent_card",
@@ -66,6 +67,7 @@ async def fetch_agent_card(
         validated = validate_endpoint(
             card_url,
             allow_private_network=allow_private_network,
+            allow_loopback_override=allow_loopback_override,
         )
 
         response = await client.get(
@@ -104,6 +106,7 @@ async def send_message(
     endpoint: str,
     message_text: str,
     allow_private_network: bool = False,
+    allow_loopback_override: bool = False,
 ) -> dict:
     request_id = str(uuid.uuid4())
 
@@ -126,6 +129,7 @@ async def send_message(
         validated = validate_endpoint(
             endpoint,
             allow_private_network=allow_private_network,
+            allow_loopback_override=allow_loopback_override,
         )
 
         response = await client.post(
@@ -163,6 +167,7 @@ async def get_task(
     task_id: str,
     history_length: int | None = None,
     allow_private_network: bool = False,
+    allow_loopback_override: bool = False,
 ) -> dict:
     if not task_id:
         raise ValueError("Task ID cannot be empty.")
@@ -194,6 +199,7 @@ async def get_task(
         validated = validate_endpoint(
             endpoint,
             allow_private_network=allow_private_network,
+            allow_loopback_override=allow_loopback_override,
         )
 
         response = await client.post(

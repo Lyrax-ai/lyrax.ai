@@ -6,6 +6,7 @@ from pathlib import Path
 
 import httpx
 
+from config import allow_loopback_testing
 from evaluators.a2a_client import fetch_agent_card
 from evaluators.endpoint_security import validate_endpoint
 from evaluators.pinned_transport import create_pinned_async_transport
@@ -90,6 +91,17 @@ def _combined_status(results):
     return "NOT_RUN"
 
 
+def _capability_execution_entries(capabilities):
+    if not isinstance(capabilities, dict):
+        return []
+
+    return [
+        value
+        for key, value in capabilities.items()
+        if key != "test_case_loading" and isinstance(value, dict)
+    ]
+
+
 def build_evaluation_report(
     agent,
     protocol_results,
@@ -100,19 +112,32 @@ def build_evaluation_report(
 
     protocol_status = _combined_status(list(protocols.values()))
 
-    capability_statuses = [
-        result.get("status", "NOT_RUN")
-        for result in capabilities.values()
-    ]
+    capability_status = _combined_status(
+        _capability_execution_entries(capabilities)
+    )
 
-    # Preserve protocol status unless capability execution finds
-    # an actual failure. NOT_RUN capability checks do not invalidate
-    # a successful protocol-compliance evaluation.
     overall_status = (
         "FAIL"
-        if "FAIL" in capability_statuses
+        if capability_status == "FAIL"
         else protocol_status
     )
+
+    final_protocols = {}
+    for protocol, result in protocols.items():
+        entry = dict(result)
+        qualification = capabilities.get(protocol)
+
+        if qualification is not None:
+            entry["qualification"] = qualification
+
+        final_protocols[protocol] = entry
+
+    status_breakdown = {
+        "existence": "evaluated",
+        "protocol_compliance": protocol_status,
+        "capability_execution": capability_status,
+        "overall": overall_status,
+    }
 
     return {
         "evaluation_id": (
@@ -133,7 +158,8 @@ def build_evaluation_report(
         "evaluated_at": datetime.now(timezone.utc).isoformat(),
         "evaluation_type": "protocol_compliance",
         "status": overall_status,
-        "protocols": protocols,
+        "status_breakdown": status_breakdown,
+        "protocols": final_protocols,
         "capabilities": capabilities,
         "limitations": [
             "Protocol compliance does not establish task accuracy.",
@@ -188,7 +214,12 @@ def load_agent_test_cases(claimed_capabilities):
     }
 
 
-async def evaluate_a2a(endpoint, test_cases=None):
+async def evaluate_a2a(
+    endpoint,
+    test_cases=None,
+    allow_private_network=False,
+    allow_loopback_override=False,
+):
     evidence = {
         "protocol": "A2A",
         "operation": "agent_card_validation",
@@ -198,7 +229,11 @@ async def evaluate_a2a(endpoint, test_cases=None):
     transport = None
 
     try:
-        validated = validate_endpoint(endpoint)
+        validated = validate_endpoint(
+            endpoint,
+            allow_private_network=allow_private_network,
+            allow_loopback_override=allow_loopback_override,
+        )
         transport = create_pinned_async_transport(validated)
 
         async with httpx.AsyncClient(
@@ -207,10 +242,15 @@ async def evaluate_a2a(endpoint, test_cases=None):
             follow_redirects=False,
             trust_env=False,
         ) as client:
+            card_url = (
+                f"{validated.url.rstrip('/')}/.well-known/agent-card.json"
+            )
+
             result = await fetch_agent_card(
                 client,
-                validated.url,
-                allow_private_network=False,
+                card_url,
+                allow_private_network=allow_private_network,
+                allow_loopback_override=allow_loopback_override,
             )
 
             evidence.update(result)
@@ -220,12 +260,14 @@ async def evaluate_a2a(endpoint, test_cases=None):
 
             if test_cases:
                 evidence["capability_execution"] = (
-                    await execute_a2a_test_cases(
-                        client,
-                        validated.url,
-                        test_cases,
-                    )
+                await execute_a2a_test_cases(
+                    client,
+                    validated.url,
+                    test_cases,
+                    allow_private_network=allow_private_network,
+                    allow_loopback_override=allow_loopback_override,
                 )
+            )
 
     except Exception as error:
         evidence.update({
@@ -258,14 +300,17 @@ def _extract_mcp_tool_definitions(tools_result):
     }
 
 
-def evaluate_mcp(endpoint, test_cases=None):
+def evaluate_mcp(endpoint, test_cases=None, allow_loopback_override=False):
     evidence = {
         "protocol": "MCP",
         "operations": {},
     }
 
     try:
-        client = MCPClient(endpoint)
+        client = MCPClient(
+            endpoint,
+            allow_loopback_override=allow_loopback_override,
+        )
 
         discovery = client.discover()
         evidence["operations"]["server_discover"] = discovery
@@ -411,7 +456,12 @@ def _append_capability_markdown(lines, capability, result):
         lines.append("")
 
 
-async def evaluate_agent(db, agent_id):
+async def evaluate_agent(
+    db,
+    agent_id,
+    allow_private_network=False,
+    allow_loopback_override: bool | None = None,
+):
     from agents.models import Agent
 
     agent = db.query(Agent).filter(
@@ -425,6 +475,9 @@ async def evaluate_agent(db, agent_id):
         raise ValueError(
             f"Agent {agent_id} has no registered profile."
         )
+
+    if allow_loopback_override is None:
+        allow_loopback_override = allow_loopback_testing()
 
     declared_protocols = {
         protocol.strip().upper()
@@ -466,31 +519,40 @@ async def evaluate_agent(db, agent_id):
             import inspect
 
             a2a_parameters = inspect.signature(evaluate_a2a).parameters
+            call_kwargs: dict[str, object] = {}
 
-            if len(a2a_parameters) >= 2:
-                protocol_results["A2A"] = await evaluate_a2a(
-                    agent.endpoint,
-                    test_cases,
-                )
-            else:
-                protocol_results["A2A"] = await evaluate_a2a(
-                    agent.endpoint
-                )
+            if "test_cases" in a2a_parameters:
+                call_kwargs["test_cases"] = test_cases
+
+            if "allow_private_network" in a2a_parameters and allow_private_network:
+                call_kwargs["allow_private_network"] = True
+
+            if "allow_loopback_override" in a2a_parameters:
+                call_kwargs["allow_loopback_override"] = allow_loopback_override
+
+            protocol_results["A2A"] = await evaluate_a2a(
+                agent.endpoint,
+                **call_kwargs,
+            )
 
         if "MCP" in declared_protocols:
             import inspect
 
             mcp_parameters = inspect.signature(evaluate_mcp).parameters
+            call_kwargs: dict[str, object] = {}
 
-            if len(mcp_parameters) >= 2:
-                protocol_results["MCP"] = evaluate_mcp(
-                    agent.endpoint,
-                    test_cases,
+            if "test_cases" in mcp_parameters:
+                call_kwargs["test_cases"] = test_cases
+
+            if "allow_loopback_override" in mcp_parameters:
+                call_kwargs["allow_loopback_override"] = (
+                    allow_loopback_override
                 )
-            else:
-                protocol_results["MCP"] = evaluate_mcp(
-                    agent.endpoint
-                )
+
+            protocol_results["MCP"] = evaluate_mcp(
+                agent.endpoint,
+                **call_kwargs,
+            )
 
         for protocol in declared_protocols - {"A2A", "MCP"}:
             protocol_results[protocol] = {

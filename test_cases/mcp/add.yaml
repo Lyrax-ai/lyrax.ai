@@ -1,0 +1,14 @@
+id: mcp-add-001
+name: MCP Add tool interoperability
+capability: add
+tool_name: add
+
+input:
+  a: 7
+  b: 5
+
+expected_output:
+  result: 12
+
+repeatable: true
+repeat_count: 5

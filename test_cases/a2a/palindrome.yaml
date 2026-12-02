@@ -1,0 +1,9 @@
+id: a2a-palindrome-001
+name: A2A Palindrome interoperability
+capability: palindrome
+
+input: "racecar"
+expected_output: '"racecar" is a palindrome.'
+
+repeatable: false
+repeat_count: 1

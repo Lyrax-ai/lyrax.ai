@@ -1,0 +1,9 @@
+id: a2a-echo-001
+name: A2A Echo interoperability
+capability: echo
+
+input: "Lyrax interoperability test"
+expected_output: 'Hello, World! I have received your request (Lyrax interoperability test)'
+
+repeatable: false
+repeat_count: 1

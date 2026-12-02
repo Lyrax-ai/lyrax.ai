@@ -16,6 +16,7 @@ class Agent(Base):
     endpoint = Column(String(1000), nullable=True)
     version = Column(String(100), nullable=True)
     auth_type = Column(String(100), nullable=False, default="none")
+    description = Column(String(1000), nullable=True)
 
     created_at = Column(
         DateTime(timezone=True),
@@ -52,5 +53,6 @@ class AgentProfile(Base):
     protocols = Column(JSON, nullable=False, default=list)
     input_types = Column(JSON, nullable=False, default=list)
     output_types = Column(JSON, nullable=False, default=list)
+    use_cases = Column(JSON, nullable=False, default=list)
 
     agent = relationship("Agent", back_populates="profile")

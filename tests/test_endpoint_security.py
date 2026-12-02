@@ -117,3 +117,25 @@ def test_dns_resolution_failure_rejected():
             "https://unknown.example",
             resolver=failing_resolver,
         )
+
+
+def test_loopback_override_permits_exact_address():
+    result = validate_endpoint(
+        "http://127.0.0.1:9999",
+        allow_loopback_override=True,
+    )
+
+    assert result.hostname == "127.0.0.1"
+
+
+def test_loopback_rejected_without_override():
+    with pytest.raises(EndpointSecurityError):
+        validate_endpoint("http://127.0.0.1:9999")
+
+
+def test_loopback_override_does_not_allow_other_private_ips():
+    with pytest.raises(EndpointSecurityError):
+        validate_endpoint(
+            "http://192.168.1.10:8000",
+            allow_loopback_override=True,
+        )

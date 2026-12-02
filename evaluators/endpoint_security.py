@@ -20,6 +20,7 @@ class ValidatedEndpoint:
 def validate_endpoint(
     endpoint: str,
     allow_private_network: bool = False,
+    allow_loopback_override: bool = False,
     resolver=None,
 ) -> ValidatedEndpoint:
     if not isinstance(endpoint, str) or not endpoint:
@@ -61,6 +62,10 @@ def validate_endpoint(
         raise EndpointSecurityError("Endpoint fragments are prohibited.")
 
     hostname = parsed.hostname.rstrip(".").lower()
+    allow_loopback_override = (
+        allow_loopback_override
+        and hostname == "127.0.0.1"
+    )
 
     if not hostname:
         raise EndpointSecurityError("Endpoint hostname is invalid.")
@@ -121,7 +126,11 @@ def validate_endpoint(
                 "Endpoint resolves to an unusable IP address."
             )
 
-        if not allow_private_network and not address.is_global:
+        if (
+            not allow_private_network
+            and not address.is_global
+            and not (allow_loopback_override and address.is_loopback)
+        ):
             raise EndpointSecurityError(
                 "Endpoint resolves to a non-public IP address."
             )

@@ -30,6 +30,7 @@ class MCPClient:
         timeout: float = 15.0,
         max_response_bytes: int = 2_000_000,
         allow_private_network: bool = False,
+        allow_loopback_override: bool = False,
         transport=None,
     ):
         self.endpoint = endpoint
@@ -45,6 +46,7 @@ class MCPClient:
             self.validated_endpoint = validate_endpoint(
                 endpoint,
                 allow_private_network=allow_private_network,
+                allow_loopback_override=allow_loopback_override,
             )
         except EndpointSecurityError as exc:
             raise MCPClientError(str(exc)) from exc

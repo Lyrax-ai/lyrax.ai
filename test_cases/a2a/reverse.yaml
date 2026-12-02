@@ -1,0 +1,9 @@
+id: a2a-reverse-001
+name: A2A Word Reverse interoperability
+capability: reverse
+
+input: "hello world from lyrax"
+expected_output: "Reversed: lyrax from world hello"
+
+repeatable: false
+repeat_count: 1
